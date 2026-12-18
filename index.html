@@ -258,7 +258,7 @@
   .dp-team{color:var(--text-faint);font-size:11.5px;text-align:right;flex:none;}
 
   .bracket-scroll{display:flex;gap:28px;overflow-x:auto;padding:6px 4px 16px;}
-  .bracket-col{flex:none;width:220px;display:flex;flex-direction:column;justify-content:space-around;gap:20px;}
+  .bracket-col{flex:none;width:248px;display:flex;flex-direction:column;justify-content:space-around;gap:20px;}
   .bracket-col-head{font-family:'Oswald';font-size:11px;letter-spacing:0.12em;color:var(--text-dim);text-transform:uppercase;text-align:center;margin-bottom:4px;}
   .bracket-pair{background:var(--panel);border:1px solid var(--line);border-radius:10px;overflow:hidden;}
   .bracket-slot{display:flex;align-items:center;padding:9px 11px;font-size:12.5px;gap:7px;}
@@ -267,7 +267,19 @@
   .bracket-slot.winner .bname{color:#fff;font-weight:700;}
   .bracket-slot.loser{opacity:0.5;}
   .bseed{font-family:'Oswald';font-weight:700;font-size:10px;color:var(--text-faint);width:18px;height:18px;border-radius:5px;background:var(--panel-alt);display:flex;align-items:center;justify-content:center;flex:none;}
-  .bname{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+  .bname-wrap{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px;}
+  .bname{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+  .bsub{font-size:10px;color:var(--text-faint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+  .bnum{display:flex;flex-direction:column;align-items:flex-end;flex:none;line-height:1.15;}
+  .bscore{font-family:'Oswald';font-weight:600;font-size:13px;}
+  .bnum-label{font-family:'Oswald';font-size:8.5px;letter-spacing:0.1em;color:var(--text-faint);text-transform:uppercase;}
+  .bracket-live{font-family:'Oswald';font-size:9px;letter-spacing:0.12em;text-transform:uppercase;color:var(--live);text-align:center;padding:4px 0 6px;}
+  .bracket-slot.tbd .bname{color:var(--text-faint);font-style:italic;}
+  .bracket-slot.tbd .bseed{opacity:0.35;}
+  .po-round-head{display:flex;align-items:baseline;gap:10px;margin:14px 0 10px;}
+  .po-round-head h2{font-size:19px;}
+  .po-week{font-family:'Oswald';font-size:11px;letter-spacing:0.12em;color:var(--text-faint);text-transform:uppercase;}
+  .po-section-head{font-family:'Oswald';font-size:11px;letter-spacing:0.14em;color:var(--text-dim);text-transform:uppercase;margin:28px 0 10px;}
   .bye-slot{padding:9px 11px;font-size:11px;color:var(--text-faint);font-style:italic;}
   .champion-box{margin-top:8px;background:linear-gradient(135deg, rgba(212,175,55,0.14), var(--panel) 60%);border:1px solid var(--gold-dim);border-radius:var(--radius);padding:22px;text-align:center;}
   .champion-label{font-family:'Oswald';font-size:11px;letter-spacing:0.16em;color:var(--gold);text-transform:uppercase;margin-bottom:6px;}
@@ -281,7 +293,7 @@
     .mt-avatar,.mt-avatar-fallback{width:30px;height:30px;}
     .mt-score{font-size:20px;}
     .action-row{gap:10px;}
-    .bracket-col{width:190px;}
+    .bracket-col{width:210px;}
   }
 </style>
 <link rel="stylesheet" href="hosted.css">
@@ -2122,6 +2134,85 @@ function rosterCardHtml(t, startSlots){
 function reseedPair(list){ const pairs=[]; const n=list.length; for(let i=0;i<Math.floor(n/2);i++) pairs.push([list[i], list[n-1-i]]); return pairs; }
 function nextPow2(n){ let p=2; while(p<n) p*=2; return p; }
 
+/* A playoff round that hasn't kicked off has no lineups to project from, so a
+   team's expected score is its season scoring average. Weekly team totals swing
+   hard: PLAYOFF_SD is one team's standard deviation over a single week, so the
+   margin between two of them carries sqrt(2) times that. */
+const PLAYOFF_SD = 27;
+
+function bracketGames(t){ return (t.wins||0) + (t.losses||0) + (t.ties||0); }
+
+/* Points a team is expected to score in one playoff week, or null before it has played. */
+function bracketProjection(t){
+  const g = bracketGames(t);
+  return g ? t.ptsFor / g : null;
+}
+
+/* Team a's chance of winning an unplayed round, from both teams' scoring averages. */
+function bracketWinProb(a, b){
+  const pa = bracketProjection(a), pb = bracketProjection(b);
+  if(pa == null || pb == null) return null;
+  return normalCdf((pa - pb) / (PLAYOFF_SD * Math.SQRT2));
+}
+
+/* Each playoff round is one NFL week. Works out which week the bracket opens on
+   and which round is live right now, for hosted and Sleeper divisions alike. */
+async function playoffWeeks(divisions, totalRounds){
+  let nfl = null;
+  try{ nfl = await ensureNflState(); }catch(e){ /* fall back to a weekless bracket */ }
+  const season = nfl ? Number(nfl.season) : null;
+  const nflWeek = nfl ? (Number(nfl.display_week || nfl.week) || 0) : 0;
+  const hosted = divisions.map(d=> divCache(d.id).hosted).filter(Boolean);
+  let first = null;
+  if(hosted.length === divisions.length && hosted.length){
+    first = Math.max(...hosted.map(h=> h.ctx.settings.start_week + h.ctx.settings.regular_season_weeks));
+  }else{
+    const starts = divisions.map(d=>{
+      const info = divCache(d.id).info;
+      return info && info.settings && info.settings.playoff_week_start;
+    }).filter(Boolean);
+    if(starts.length) first = Math.max(...starts);
+  }
+  const current = first ? Math.min(Math.max(nflWeek - first, 0), totalRounds - 1) : 0;
+  return { season, nflWeek, first, current };
+}
+
+/* One team's starters and points for a playoff week, read from whichever
+   platform its own division runs on. Null when that week has nothing to read. */
+async function playoffSide(team, divisions, season, week){
+  const division = divisions.find(d=> d.id === team.divisionId);
+  if(!division || !season || !week) return null;
+  const c = divCache(division.id);
+  try{
+    if(c.hosted && team.hostedTeamId){
+      const res = await hostedWeekResults(c.hosted.ctx, week);
+      const t = res.byTeam[team.hostedTeamId];
+      if(!t) return null;
+      return entryLive({ starters:t.starters, starters_points:t.starters_points, points:t.points },
+                       c.hosted.ctx.settings.scoring || {}, season, week);
+    }
+    const rows = await ensureSleeperMatchups(division, week);
+    const entry = (rows||[]).find(e=> e.roster_id === team.roster_id);
+    if(!entry) return null;
+    return entryLive(entry, (c.info && c.info.scoring_settings) || {}, season, week);
+  }catch(e){ return null; }
+}
+
+/* Once a round's week has kicked off it stops being a projection: the teams'
+   real scores for that week decide it. Ties go to the higher seed. */
+async function resolvePlayoffGame(a, b, week, divisions, season, nflWeek){
+  if(!season || !week || !nflWeek || week > nflWeek) return null;
+  const [la, lb] = await Promise.all([
+    playoffSide(a, divisions, season, week),
+    playoffSide(b, divisions, season, week)
+  ]);
+  if(!la || !lb) return null;
+  const final = week < nflWeek;
+  if(!final && !la.actual && !lb.actual) return null;   // week open, nothing banked yet
+  const winner = la.actual > lb.actual ? a : lb.actual > la.actual ? b : (a.seed < b.seed ? a : b);
+  return { scoreA: la.actual, scoreB: lb.actual, final, winner };
+}
+
 async function computeSuperBracket(league, divisions){
   await loadAllSleeperTeams(divisions);
   const groups = divisions.map(d=>{
@@ -2145,31 +2236,35 @@ async function computeSuperBracket(league, divisions){
   const bracketSize = nextPow2(ordered.length);
   const seeds = ordered.map((t,i)=>({...t, seed:i+1}));
 
-  // When every division is hosted here, playoff rounds are real games: round N is
-  // the Nth NFL week after the latest regular season ends.
-  const hostedCtxs = divisions.map(d=> divCache(d.id).hosted).filter(Boolean);
-  const allHosted = hostedCtxs.length === divisions.length && hostedCtxs.length > 0 && typeof resolveHostedPlayoffGame === 'function';
-  const firstPlayoffWeek = allHosted
-    ? Math.max(...hostedCtxs.map(h=> h.ctx.settings.start_week + h.ctx.settings.regular_season_weeks))
-    : null;
-
   let pairsForRound = reseedPair(seeds);
   const totalRounds = Math.log2(bracketSize);
   const roundLabels = totalRounds<=1?['Championship']:totalRounds===2?['Semifinals','Championship']:totalRounds===3?['Quarterfinals','Semifinals','Championship']:['Round 1','Round 2','Quarterfinals','Semifinals','Championship'].slice(-totalRounds);
 
+  const wk = await playoffWeeks(divisions, totalRounds);
+
   const rounds = [];
-  let settledSoFar = allHosted;
+  let settledSoFar = true;
   for(let r=0;r<totalRounds;r++){
-    const week = allHosted ? firstPlayoffWeek + r : null;
+    const week = wk.first ? wk.first + r : null;
     const results = await Promise.all(pairsForRound.map(async ([a,b])=>{
       if(!b) return {a, b:null, winner:a, bye:true};
       let game = null;
-      if(allHosted && settledSoFar){
-        try{ game = await resolveHostedPlayoffGame(a, b, week); }catch(e){ game = null; }
+      if(settledSoFar && week){
+        try{ game = await resolvePlayoffGame(a, b, week, divisions, wk.season, wk.nflWeek); }catch(e){ game = null; }
       }
-      if(game) return { a, b, winner: game.winner, bye:false, scoreA: game.scoreA, scoreB: game.scoreB, final: game.final, live: !game.final };
-      const winner = compareTeams(a,b)<=0 ? a : b;
-      return {a,b,winner,bye:false};
+      const projA = bracketProjection(a), projB = bracketProjection(b);
+      if(game) return { a, b, winner: game.winner, bye:false, scoreA: game.scoreA, scoreB: game.scoreB,
+                        final: game.final, live: !game.final, projA, projB,
+                        wpA: game.final ? (game.winner === a ? 1 : 0) : null };
+      // Unplayed: the team shown advancing is the one the displayed percentage
+      // favours, so the bracket never contradicts its own odds. A matchup inside
+      // 48-52% is a coin flip, and falls back to the league's own ranking
+      // (record, then points for) rather than turning on a rounding error.
+      const wpA = bracketWinProb(a, b);
+      const winner = (wpA == null || Math.abs(wpA - 0.5) < 0.02)
+                   ? (compareTeams(a,b) <= 0 ? a : b)
+                   : (wpA > 0.5 ? a : b);
+      return {a, b, winner, bye:false, projA, projB, wpA};
     }));
     // Once a round isn't final, later rounds can only be projected.
     if(results.some(x=> !x.bye && !x.final)) settledSoFar = false;
@@ -2178,38 +2273,164 @@ async function computeSuperBracket(league, divisions){
     pairsForRound = reseedPair(advancing);
   }
   const lastGame = rounds[rounds.length-1].results[0];
-  return { rounds, champion: lastGame.winner, championFinal: !!lastGame.final, allHosted };
+  return { rounds, champion: lastGame.winner, championFinal: !!lastGame.final, wk };
 }
 
-/* Draws the bracket into any container — the super league page and a single league's Playoffs tab share it. */
+/* The round being played now is drawn in full, the same way a regular season
+   matchup is: both lineups side by side with every starter's projection. Rounds
+   that haven't been reached yet are left as empty slots, because nothing fills
+   them until the round before them finishes. */
 async function renderBracketInto(body, league, divisions){
   const result = await computeSuperBracket(league, divisions);
   if(!result){ body.innerHTML = `<div class="state-msg">Add divisions with live data to build a bracket.</div>`; return; }
+  body.innerHTML = `<div id="poRound"></div>
+    <div class="po-section-head">Full bracket</div>
+    <div id="poBracket"></div>
+    <div id="poChampion"></div>`;
+  renderBracketShape(document.getElementById('poBracket'), result);
+  if(result.championFinal){
+    document.getElementById('poChampion').innerHTML =
+      `<div class="champion-box"><div class="champion-label">Champion</div><div class="champion-name">&#127942; ${escapeHtml(result.champion.teamName)}</div></div>`;
+  }
+  await renderPlayoffRound(document.getElementById('poRound'), result, divisions);
+}
+
+function bracketSlotHtml(t, win, lose, score){
+  const rec = bracketGames(t) ? `${t.wins}-${t.losses}${t.ties?'-'+t.ties:''}` : 'No games yet';
+  const sub = [rec, t.divisionName].filter(Boolean).join(' \u00b7 ');
+  return `<div class="bracket-slot${win?' winner':''}${lose?' loser':''}">
+    <span class="bseed">${t.seed}</span>
+    <span class="bname-wrap"><span class="bname">${escapeHtml(t.teamName)}</span><span class="bsub">${escapeHtml(sub)}</span></span>
+    ${score!=null?`<span class="bnum num"><span class="bscore">${fmt1(score)}</span><span class="bnum-label">Pts</span></span>`:''}
+  </div>`;
+}
+
+/* The bracket shape only. Finished rounds show their result, the live round
+   shows who is playing, and anything later is left blank on purpose. */
+function renderBracketShape(host, result){
+  const wk = result.wk;
   const sameTeam = (x,y)=> x && y && x.roster_id===y.roster_id && x.divisionId===y.divisionId;
-  body.innerHTML = `<div class="bracket-scroll">${result.rounds.map(round=>{
+  const tbd = `<div class="bracket-slot tbd"><span class="bseed">&middot;</span>
+      <span class="bname-wrap"><span class="bname">To be decided</span></span></div>`;
+  host.innerHTML = `<div class="bracket-scroll">${result.rounds.map((round, ri)=>{
     const pairs = round.results.map(res=>{
+      if(ri > wk.current) return `<div class="bracket-pair">${tbd}${tbd}</div>`;
       if(res.bye) return `<div class="bracket-pair"><div class="bye-slot">Seed ${res.a.seed} &middot; ${escapeHtml(res.a.teamName)} — Bye</div></div>`;
+      const decided = !!res.final;
       const aWin = sameTeam(res.winner, res.a);
       const scored = res.scoreA != null;
-      const tag = scored ? (res.final ? '' : `<div class="bracket-live">Live</div>`) : '';
       return `<div class="bracket-pair">
-        <div class="bracket-slot ${aWin?'winner':'loser'}"><span class="bseed">${res.a.seed}</span><span class="bname">${escapeHtml(res.a.teamName)}</span>${scored?`<span class="bscore num">${fmt1(res.scoreA)}</span>`:''}</div>
-        <div class="bracket-slot ${!aWin?'winner':'loser'}"><span class="bseed">${res.b.seed}</span><span class="bname">${escapeHtml(res.b.teamName)}</span>${scored?`<span class="bscore num">${fmt1(res.scoreB)}</span>`:''}</div>
-        ${tag}
+        ${bracketSlotHtml(res.a, decided && aWin, decided && !aWin, scored?res.scoreA:null)}
+        ${bracketSlotHtml(res.b, decided && !aWin, decided && aWin, scored?res.scoreB:null)}
+        ${scored && !decided ? `<div class="bracket-live">Live</div>` : ''}
       </div>`;
     }).join('');
     return `<div class="bracket-col"><div class="bracket-col-head">${round.label}${round.week?` &middot; Wk ${round.week}`:''}</div>${pairs}</div>`;
-  }).join('')}</div>
-  <div class="champion-box"><div class="champion-label">${result.championFinal ? 'Champion' : 'Projected Champion'}</div><div class="champion-name">&#127942; ${escapeHtml(result.champion.teamName)}</div></div>`;
+  }).join('')}</div>`;
+}
+
+function playoffTeamLine(t){
+  const rec = bracketGames(t) ? `${t.wins}-${t.losses}${t.ties?'-'+t.ties:''}` : 'No games yet';
+  return [`#${t.seed}`, rec, t.divisionName].filter(Boolean).join(' \u00b7 ');
+}
+
+function playoffCardHtml(res, la, lb){
+  const a = res.a, b = res.b;
+  const lineups = !!(la && lb);
+  // Live lineups beat season averages; before kickoff the average is all there is.
+  const projA = lineups ? la.projected : res.projA;
+  const projB = lineups ? lb.projected : res.projB;
+  const p = lineups ? winProbability(la, lb) : res.wpA;
+  const started = lineups && (la.actual > 0 || lb.actual > 0);
+  const projCell = (self, other)=> self == null ? ''
+    : `<div class="mt-proj${other != null && self > other ? ' winning' : ''}">Proj ${fmt1(self)}</div>`;
+  const detail = lineups ? `
+    <div class="expand-row">Starters, projections &amp; health <span>&#9660;</span></div>
+    <div class="roster-detail"><div class="roster-grid">
+      ${starterColumnHtml(a.teamName, la, 'a')}
+      ${starterColumnHtml(b.teamName, lb, 'b')}
+    </div></div>` : '';
+  return `<div class="matchup-card">
+    <div class="matchup-top">
+      <div class="mt-team${started && lb.actual > la.actual ? ' loser' : ''}">${avatarHtml(a,'mt-avatar','mt-avatar-fallback')}
+        <div class="mt-info"><div class="mt-team-name">${escapeHtml(a.teamName)}</div><div class="mt-record">${escapeHtml(playoffTeamLine(a))}</div></div></div>
+      <div class="mt-center">
+        <div class="mt-side"><div class="mt-score num">${started?fmt1(la.actual):'&mdash;'}</div>${projCell(projA, projB)}</div>
+        <div class="mt-vs">&mdash;</div>
+        <div class="mt-side"><div class="mt-score num">${started?fmt1(lb.actual):'&mdash;'}</div>${projCell(projB, projA)}</div>
+      </div>
+      <div class="mt-team right${started && la.actual > lb.actual ? ' loser' : ''}">${avatarHtml(b,'mt-avatar','mt-avatar-fallback')}
+        <div class="mt-info"><div class="mt-team-name">${escapeHtml(b.teamName)}</div><div class="mt-record">${escapeHtml(playoffTeamLine(b))}</div></div></div>
+    </div>
+    ${p == null ? '' : `<div class="winbar-wrap${res.final?' settled':''}">
+      <div class="winbar-head">
+        <span class="winbar-pct">${formatWinPct(p)}</span>
+        <span class="winbar-label">${res.final?'Final':'Win probability'}</span>
+        <span class="winbar-pct">${formatWinPct(1-p)}</span>
+      </div>
+      <div class="winbar"><div class="winbar-fill" style="width:${(p*100).toFixed(1)}%"></div></div>
+    </div>`}
+    ${detail}
+  </div>`;
+}
+
+/* Full detail for the round currently being played. */
+async function renderPlayoffRound(host, result, divisions){
+  const wk = result.wk;
+  const round = result.rounds[wk.current];
+  if(!host || !round){ if(host) host.innerHTML = ''; return; }
+  const week = round.week;
+  host.innerHTML = `<div class="po-round-head"><h2>${escapeHtml(round.label)}</h2>
+      ${week?`<span class="po-week">NFL Week ${week}</span>`:''}</div>
+    <div id="poCards"><div class="state-msg">Loading lineups…</div></div>`;
+
+  // Scores and clocks have to be in place before a lineup can be priced.
+  if(wk.season && week){
+    try{
+      await Promise.all([
+        ensurePlayers(),
+        ensureProjections(wk.season, week).catch(()=>null),
+        refreshScores(wk.season, week, true).catch(()=>null)
+      ]);
+    }catch(e){ /* the cards still render off season averages */ }
+  }
+
+  const games = round.results.filter(r=> !r.bye);
+  const byes  = round.results.filter(r=> r.bye);
+  const sides = await Promise.all(games.map(async res=>{
+    const [la, lb] = await Promise.all([
+      playoffSide(res.a, divisions, wk.season, week),
+      playoffSide(res.b, divisions, wk.season, week)
+    ]);
+    return { res, la, lb };
+  }));
+
+  const cards = document.getElementById('poCards');
+  if(!cards) return;
+  cards.innerHTML = sides.map(s=> playoffCardHtml(s.res, s.la, s.lb)).join('')
+    + byes.map(res=> `<div class="matchup-card"><div class="bye-slot">Seed ${res.a.seed} &middot; ${escapeHtml(res.a.teamName)} has a bye this round</div></div>`).join('');
+
+  [...cards.querySelectorAll('.matchup-card')].forEach((card, i)=>{
+    const s = sides[i];
+    const detail = card.querySelector('.roster-detail');
+    if(detail && s && s.la && s.lb){
+      paintStarterColumn(detail, s.la, 'a');
+      paintStarterColumn(detail, s.lb, 'b');
+    }
+    const row = card.querySelector('.expand-row');
+    if(row) row.addEventListener('click', ()=>{
+      row.classList.toggle('open');
+      row.nextElementSibling.classList.toggle('open');
+    });
+  });
 }
 
 async function renderSuperBracketPage(app, league, divisions){
-  const hosted = league.hosting === 'hosted';
   app.innerHTML = topbarHtml(`#/league/${league.slug}`)
     + leagueNavHtml(league, divisions, 'bracket') + `
     <div class="hero" style="margin:10px 0 4px;"><h1 style="font-size:28px;">&#9819; Super League Playoffs</h1></div>
     <div class="alert info">Top ${league.playoff_advance_count} teams across all ${divisions.length} divisions. Each division's #1 seed locks into the top seeds; the rest are ranked by record. Every round, lowest surviving seed plays highest surviving seed.
-      ${hosted ? 'Every division is hosted here, so playoff games are scored for real — one NFL week per round. Rounds that haven\'t started are projected from records.' : 'This is a projection — divisions run as separate leagues, so cross-division games aren\'t live-tracked.'}</div>
+      Each round is one NFL week. The round being played now is scored live from both teams' real lineups, with every starter's projection side by side. Later rounds stay empty until the round before them finishes.</div>
     <div id="bracketBody"><div class="state-msg">Building bracket…</div></div>
   `;
   await renderBracketInto(document.getElementById('bracketBody'), league, divisions);
